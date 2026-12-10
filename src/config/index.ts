@@ -6,6 +6,9 @@ export interface Config {
   appEnv: string;
   port: number;
   baseUrl: string;
+  corsOrigin: string;
+  jwtSecret: string;
+  jwtExpiresIn: string;
   logLevel: string;
   maxBodyBytes: number;
   shutdownTimeoutMs: number;
@@ -27,6 +30,10 @@ export const config: Config = {
   appEnv: process.env.APP_ENV || 'development',
   port: getEnvInt('PORT', 8080),
   baseUrl: (process.env.BASE_URL || 'http://localhost:8080').replace(/\/+$/, ''),
+  corsOrigin: process.env.CORS_ORIGIN || 'http://localhost:3000',
+  jwtSecret:
+    process.env.JWT_SECRET || 'dev-insecure-jwt-secret-change-in-production',
+  jwtExpiresIn: process.env.JWT_EXPIRES_IN || '7d',
   logLevel: process.env.LOG_LEVEL || 'info',
   maxBodyBytes: getEnvInt('MAX_BODY_BYTES', 16384),
   shutdownTimeoutMs: getEnvInt('SHUTDOWN_TIMEOUT_MS', 10000),

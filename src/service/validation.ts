@@ -4,10 +4,11 @@ export const MAX_URL_LENGTH = 2048;
 export const MIN_ALIAS_LENGTH = 3;
 export const MAX_ALIAS_LENGTH = 32;
 
-const SHORT_CODE_PATTERN = /^[a-zA-Z0-9_-]{3,32}$/;
+export const SHORT_CODE_PATTERN = /^[a-zA-Z0-9_-]{3,32}$/;
 
-const RESERVED_ALIASES = new Set([
+export const RESERVED_ALIASES = new Set([
   'api',
+  'auth',
   'healthz',
   'readyz',
   'metrics',

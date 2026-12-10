@@ -56,24 +56,27 @@ describe('UrlService', () => {
     let idSeq = 1;
 
     return {
-      create: vi.fn(async (shortCode, originalUrl, expiresAt) => {
-        if (store.has(shortCode)) {
-          const err = new Error('duplicate key') as Error & { code: string };
-          err.code = '23505';
-          throw err;
+      create: vi.fn(
+        async (shortCode, originalUrl, expiresAt, userId = null) => {
+          if (store.has(shortCode)) {
+            const err = new Error('duplicate key') as Error & { code: string };
+            err.code = '23505';
+            throw err;
+          }
+          const record: UrlRecord = {
+            id: idSeq++,
+            shortCode,
+            originalUrl,
+            userId,
+            createdAt: new Date(),
+            expiresAt,
+            totalClicks: 0,
+            lastAccessedAt: null,
+          };
+          store.set(shortCode, record);
+          return record;
         }
-        const record: UrlRecord = {
-          id: idSeq++,
-          shortCode,
-          originalUrl,
-          createdAt: new Date(),
-          expiresAt,
-          totalClicks: 0,
-          lastAccessedAt: null,
-        };
-        store.set(shortCode, record);
-        return record;
-      }),
+      ),
       findByShortCode: vi.fn(async (shortCode) => {
         return store.get(shortCode) || null;
       }),
@@ -89,11 +92,28 @@ describe('UrlService', () => {
         if (!rec) return null;
         return {
           shortCode: rec.shortCode,
+          originalUrl: rec.originalUrl,
           totalClicks: rec.totalClicks,
           createdAt: rec.createdAt,
           lastAccessedAt: rec.lastAccessedAt,
           expiresAt: rec.expiresAt,
         };
+      }),
+      listByUser: vi.fn(async (options) => {
+        const all = Array.from(store.values()).filter(
+          (item) =>
+            item.userId === options.userId &&
+            (!options.search ||
+              item.shortCode.includes(options.search) ||
+              item.originalUrl.includes(options.search))
+        );
+        return {
+          items: all.slice(options.offset, options.offset + options.limit),
+          total: all.length,
+        };
+      }),
+      deleteByShortCode: vi.fn(async (shortCode) => {
+        return store.delete(shortCode);
       }),
     };
   }
@@ -105,9 +125,11 @@ describe('UrlService', () => {
     const created = await service.createUrl({
       originalUrl: 'https://example.com',
       customAlias: 'my-link',
+      userId: 42,
     });
 
     expect(created.shortCode).toBe('my-link');
+    expect(created.userId).toBe(42);
     expect(service.shortUrl(created.shortCode)).toBe(
       'http://localhost:8080/my-link'
     );
@@ -135,5 +157,27 @@ describe('UrlService', () => {
         customAlias: 'dup-alias',
       })
     ).rejects.toMatchObject({ statusCode: 409, code: 'ALIAS_ALREADY_EXISTS' });
+  });
+
+  it('enforces ownership when deleting a short URL', async () => {
+    const repo = createMockRepo();
+    const service = new UrlService(repo, 'http://localhost:8080');
+
+    await service.createUrl({
+      originalUrl: 'https://example.com',
+      customAlias: 'owned-link',
+      userId: 1,
+    });
+
+    await expect(service.deleteUrl('owned-link', 2)).rejects.toMatchObject({
+      statusCode: 403,
+      code: 'FORBIDDEN',
+    });
+
+    await service.deleteUrl('owned-link', 1);
+    await expect(service.getStats('owned-link')).rejects.toMatchObject({
+      statusCode: 404,
+      code: 'URL_NOT_FOUND',
+    });
   });
 });

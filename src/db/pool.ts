@@ -1,11 +1,12 @@
 import { DataSource } from 'typeorm';
 import { config } from '../config';
 import { UrlEntity } from './schema/urlEntity';
+import { UserEntity } from './schema/userEntity';
 
 export const dataSource = new DataSource({
   type: 'postgres',
   url: config.databaseUrl,
-  entities: [UrlEntity],
+  entities: [UserEntity, UrlEntity],
   extra: {
     max: config.dbMaxConns,
     min: config.dbMinConns,

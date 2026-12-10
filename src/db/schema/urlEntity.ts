@@ -21,6 +21,11 @@ export const UrlEntity = new EntitySchema<UrlRecord>({
       type: 'text',
       nullable: false,
     },
+    userId: {
+      name: 'user_id',
+      type: 'bigint',
+      nullable: true,
+    },
     createdAt: {
       name: 'created_at',
       type: 'timestamptz',
@@ -44,6 +49,18 @@ export const UrlEntity = new EntitySchema<UrlRecord>({
       nullable: true,
     },
   },
+  relations: {
+    user: {
+      type: 'many-to-one',
+      target: 'users',
+      joinColumn: {
+        name: 'user_id',
+        referencedColumnName: 'id',
+      },
+      onDelete: 'SET NULL',
+      nullable: true,
+    },
+  },
   uniques: [
     {
       name: 'uq_urls_short_code',
@@ -55,6 +72,11 @@ export const UrlEntity = new EntitySchema<UrlRecord>({
       name: 'idx_urls_expires_at',
       columns: ['expiresAt'],
       where: 'expires_at IS NOT NULL',
+    },
+    {
+      name: 'idx_urls_user_id',
+      columns: ['userId'],
+      where: 'user_id IS NOT NULL',
     },
   ],
 });

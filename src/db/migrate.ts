@@ -4,12 +4,41 @@ import { dataSource } from './pool';
 
 async function runMigrations() {
   const migrationsDir = path.resolve(__dirname, '../../migrations');
-  const upFile = path.join(migrationsDir, '000001_create_urls_table.up.sql');
-  const sql = fs.readFileSync(upFile, 'utf-8');
+  const files = fs
+    .readdirSync(migrationsDir)
+    .filter((file) => file.endsWith('.up.sql'))
+    .sort();
 
   console.log('Running database migrations...');
   await dataSource.initialize();
-  await dataSource.query(sql);
+
+  await dataSource.query(`
+    CREATE TABLE IF NOT EXISTS schema_migrations (
+      version VARCHAR(255) PRIMARY KEY,
+      applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+  `);
+
+  const appliedRows = (await dataSource.query(
+    'SELECT version FROM schema_migrations'
+  )) as { version: string }[];
+  const applied = new Set(appliedRows.map((row) => row.version));
+
+  for (const file of files) {
+    if (applied.has(file)) {
+      continue;
+    }
+    const sql = fs.readFileSync(path.join(migrationsDir, file), 'utf-8');
+    console.log(`Applying migration: ${file}`);
+    await dataSource.transaction(async (manager) => {
+      await manager.query(sql);
+      await manager.query(
+        'INSERT INTO schema_migrations (version) VALUES ($1) ON CONFLICT (version) DO NOTHING',
+        [file]
+      );
+    });
+  }
+
   console.log('Migrations completed successfully.');
 }
 

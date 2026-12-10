@@ -1,4 +1,5 @@
 import { NextFunction, Request, Response } from 'express';
+import { ZodError } from 'zod';
 import { AppError } from '../domain/errors';
 
 export function errorHandler(
@@ -12,6 +13,21 @@ export function errorHandler(
       error: {
         code: err.code,
         message: err.message,
+        ...(err.details ? { details: err.details } : {}),
+      },
+    });
+    return;
+  }
+
+  if (err instanceof ZodError) {
+    res.status(400).json({
+      error: {
+        code: 'VALIDATION_ERROR',
+        message: err.issues[0]?.message || 'Request validation failed',
+        details: err.issues.map((issue) => ({
+          field: issue.path.join('.') || 'body',
+          message: issue.message,
+        })),
       },
     });
     return;

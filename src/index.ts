@@ -1,19 +1,37 @@
 import { config } from './config';
 import { dataSource } from './db/pool';
+import { AuthHandler } from './handler/authHandler';
 import { HealthHandler } from './handler/healthHandler';
 import { UrlHandler } from './handler/urlHandler';
 import { PostgresUrlRepository } from './repository/urlRepository';
+import { PostgresUserRepository } from './repository/userRepository';
 import { createApp } from './routes';
+import { AuthService } from './service/authService';
 import { UrlService } from './service/urlService';
 
 const urlRepo = new PostgresUrlRepository(dataSource);
+const userRepo = new PostgresUserRepository(dataSource);
 const urlService = new UrlService(urlRepo, config.baseUrl);
+const authService = new AuthService(
+  userRepo,
+  config.jwtSecret,
+  config.jwtExpiresIn
+);
+
 const urlHandler = new UrlHandler(urlService);
 const healthHandler = new HealthHandler();
+const authHandler = new AuthHandler(authService);
 
-const app = createApp(urlHandler, healthHandler);
+const app = createApp(urlHandler, healthHandler, authHandler, authService);
 
 async function start() {
+  if (
+    config.appEnv === 'production' &&
+    config.jwtSecret === 'dev-insecure-jwt-secret-change-in-production'
+  ) {
+    throw new Error('JWT_SECRET must be explicitly configured in production');
+  }
+
   await dataSource.initialize();
 
   const server = app.listen(config.port, () => {
