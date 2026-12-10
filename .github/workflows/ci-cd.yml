@@ -1,0 +1,220 @@
+name: CI/CD Pipeline
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  backend-ci:
+    name: Backend CI
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: shortener
+          POSTGRES_PASSWORD: shortener
+          POSTGRES_DB: url_shortener
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U shortener -d url_shortener"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 5
+
+    env:
+      APP_ENV: test
+      PORT: 8080
+      BASE_URL: http://localhost:8080
+      CORS_ORIGIN: http://localhost:3000
+      JWT_SECRET: ci-test-jwt-secret-key-must-be-set
+      JWT_EXPIRES_IN: 1h
+      DATABASE_URL: postgres://shortener:shortener@localhost:5432/url_shortener?sslmode=disable
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: Install backend dependencies
+        run: npm ci
+
+      - name: Typecheck backend
+        run: npm run lint
+
+      - name: Build backend
+        run: npm run build
+
+      - name: Run unit tests
+        run: npm test
+
+      - name: Run database migrations
+        run: npm run migrate
+
+      - name: Smoke test API against PostgreSQL
+        run: |
+          node dist/index.js &
+          SERVER_PID=$!
+          trap "kill $SERVER_PID || true" EXIT
+
+          for i in $(seq 1 20); do
+            if curl -sf http://localhost:8080/readyz > /dev/null; then
+              break
+            fi
+            sleep 1
+          done
+
+          curl -sf http://localhost:8080/readyz
+
+          REGISTER_RES=$(curl -sf -X POST http://localhost:8080/api/v1/auth/register \
+            -H "Content-Type: application/json" \
+            -d '{"name":"CI User","email":"ci@example.com","password":"password123"}')
+          TOKEN=$(node -e "const d = JSON.parse(process.argv[1]); console.log(d.token);" "$REGISTER_RES")
+
+          CREATE_RES=$(curl -sf -X POST http://localhost:8080/api/v1/urls \
+            -H "Content-Type: application/json" \
+            -H "Authorization: Bearer $TOKEN" \
+            -d '{"original_url":"https://example.com/ci","custom_alias":"ci-smoke"}')
+          echo "$CREATE_RES" | grep -q "ci-smoke"
+
+          curl -sf http://localhost:8080/api/v1/urls \
+            -H "Authorization: Bearer $TOKEN" | grep -q "ci-smoke"
+
+          STATUS=$(curl -s -o /dev/null -w "%{http_code}" http://localhost:8080/ci-smoke)
+          test "$STATUS" = "302"
+
+          curl -sf http://localhost:8080/api/v1/urls/ci-smoke/stats | grep -q '"total_clicks":1'
+
+          DEL_STATUS=$(curl -s -o /dev/null -w "%{http_code}" -X DELETE http://localhost:8080/api/v1/urls/ci-smoke \
+            -H "Authorization: Bearer $TOKEN")
+          test "$DEL_STATUS" = "204"
+
+  frontend-ci:
+    name: Frontend CI
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install frontend dependencies
+        run: npm --prefix frontend ci
+
+      - name: Typecheck frontend
+        run: npm --prefix frontend run lint
+
+      - name: Build frontend
+        env:
+          API_INTERNAL_URL: http://localhost:8080
+          NEXT_PUBLIC_API_URL: http://localhost:8080
+        run: npm --prefix frontend run build
+
+  docker-cd:
+    name: Build & Publish Docker Images
+    needs: [backend-ci, frontend-ci]
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract API image metadata
+        id: meta-api
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository_owner }}/url-shortner-nodejs-api
+          tags: |
+            type=sha,prefix=
+            type=raw,value=latest,enable={{is_default_branch}}
+
+      - name: Extract Frontend image metadata
+        id: meta-frontend
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository_owner }}/url-shortner-nodejs-frontend
+          tags: |
+            type=sha,prefix=
+            type=raw,value=latest,enable={{is_default_branch}}
+
+      - name: Build and push API image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile
+          push: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          tags: ${{ steps.meta-api.outputs.tags }}
+          labels: ${{ steps.meta-api.outputs.labels }}
+          cache-from: type=gha,scope=api
+          cache-to: type=gha,scope=api,mode=max
+
+      - name: Build and push Frontend image
+        uses: docker/build-push-action@v6
+        with:
+          context: ./frontend
+          file: ./frontend/Dockerfile
+          build-args: |
+            API_INTERNAL_URL=http://app:8080
+            NEXT_PUBLIC_API_URL=http://localhost:8080
+          push: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          tags: ${{ steps.meta-frontend.outputs.tags }}
+          labels: ${{ steps.meta-frontend.outputs.labels }}
+          cache-from: type=gha,scope=frontend
+          cache-to: type=gha,scope=frontend,mode=max
+
+  deploy:
+    name: Trigger Deploy Webhook
+    needs: [docker-cd]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Trigger deployment hook if configured
+        env:
+          DEPLOY_WEBHOOK_URL: ${{ secrets.DEPLOY_WEBHOOK_URL }}
+        run: |
+          if [ -z "$DEPLOY_WEBHOOK_URL" ]; then
+            echo "DEPLOY_WEBHOOK_URL secret is not set; skipping webhook trigger."
+            exit 0
+          fi
+          curl -sf -X POST "$DEPLOY_WEBHOOK_URL" \
+            -H "Content-Type: application/json" \
+            -d "{\"ref\":\"${{ github.sha }}\",\"repository\":\"${{ github.repository }}\"}"
